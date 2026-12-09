@@ -5,11 +5,10 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 video="$tmp/demo.mp4"
 resolution=${1:-1080p}
-begin_frame=${2:-auto}
-./export-video.py demo.html "$video" --frames 150 --resolution "$resolution" --begin-frame "$begin_frame"
+./export-video.py demo.html "$video" --frames 150 --resolution "$resolution"
 ffprobe -v error -select_streams v:0 -show_streams -of json "$video" > "$tmp/probe.json"
 ffmpeg -v error -i "$video" -map 0:v:0 -f framemd5 "$tmp/frames.txt"
-./export-video.py demo.html "$tmp/multi.mp4" --frames 150 --workers 4 --resolution "$resolution" --begin-frame "$begin_frame"
+./export-video.py demo.html "$tmp/multi.mp4" --frames 150 --workers 4 --resolution "$resolution"
 ffprobe -v error -select_streams v:0 -show_frames -show_streams \
   -show_entries stream=time_base,width,height:frame=pts -of json "$tmp/multi.mp4" > "$tmp/multi.json"
 ffmpeg -hide_banner -i "$video" -i "$tmp/multi.mp4" -lavfi ssim -f null - 2> "$tmp/ssim.log"

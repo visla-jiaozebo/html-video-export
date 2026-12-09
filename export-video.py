@@ -27,7 +27,7 @@ def wait_for_workers(workers):
             time.sleep(0.025)
 
 
-def render_parallel(page, output, frames, count, ffmpeg, resolution, begin_frame):
+def render_parallel(page, output, frames, count, ffmpeg, resolution):
     with tempfile.TemporaryDirectory(prefix='.html-video-', dir=output.parent) as directory:
         temp = Path(directory)
         workers = []
@@ -41,7 +41,7 @@ def render_parallel(page, output, frames, count, ffmpeg, resolution, begin_frame
                 log = temp / f'{name}.log'
                 with log.open('w') as stream:
                     process = subprocess.Popen(
-                        [NATIVE, page, temp / names[-1], str(end - first), str(first), resolution, begin_frame],
+                        [NATIVE, page, temp / names[-1], str(end - first), str(first), resolution],
                         stdout=stream, stderr=subprocess.STDOUT, start_new_session=True, env=worker_env,
                     )
                 workers.append((process, log))
@@ -63,7 +63,7 @@ def render_parallel(page, output, frames, count, ffmpeg, resolution, begin_frame
                         pass
                     process.wait()
 
-        stats = [tuple(map(int, line.split(',')[1:])) for _, log in workers
+        stats = [int(line.split(',')[1]) for _, log in workers
                  for line in log.read_text(errors='replace').splitlines() if line.startswith('capture_stats,')]
         if len(stats) != count:
             raise RuntimeError('Missing worker capture stats; rebuild with ./build.sh')
@@ -74,7 +74,7 @@ def render_parallel(page, output, frames, count, ffmpeg, resolution, begin_frame
             cwd=temp, check=True,
         )
         os.link(temp / 'joined.mp4', output)
-        return tuple(map(sum, zip(*stats)))
+        return sum(stats)
 
 
 def main():
@@ -84,7 +84,6 @@ def main():
     parser.add_argument('--frames', type=int, default=150)
     parser.add_argument('--workers', type=int, default=1)
     parser.add_argument('--resolution', choices=('1080p', '4k'), default='1080p')
-    parser.add_argument('--begin-frame', choices=('auto', 'external'), default='auto')
     args = parser.parse_args()
     if not 1 <= args.frames <= 60000:
         parser.error('--frames must be in 1..60000')
@@ -98,7 +97,7 @@ def main():
     if not os.access(NATIVE, os.X_OK):
         parser.error('native exporter not found; run ./build.sh first')
     if args.workers == 1:
-        os.execv(NATIVE, [NATIVE, page, output, str(args.frames), '0', args.resolution, args.begin_frame])
+        os.execv(NATIVE, [NATIVE, page, output, str(args.frames), '0', args.resolution])
     if os.environ.get('HTMLVIDEO_TRACE'):
         parser.error('HTMLVIDEO_TRACE requires --workers 1')
     ffmpeg = shutil.which('ffmpeg')
@@ -106,15 +105,13 @@ def main():
         parser.error('ffmpeg is required for multi-worker export')
     start = time.monotonic()
     try:
-        conversions, retries = render_parallel(page, output, args.frames, args.workers, ffmpeg,
-                                                args.resolution, args.begin_frame)
+        conversions = render_parallel(page, output, args.frames, args.workers, ffmpeg, args.resolution)
     except KeyboardInterrupt:
         return 130
     except (OSError, RuntimeError, subprocess.CalledProcessError) as exc:
         parser.exit(1, f'{exc}\n')
-    retry_note = f'; {retries} external BeginFrame retries' if args.begin_frame == 'external' else ''
     print(f'{args.frames} frames, {args.workers} workers, {time.monotonic() - start:.2f} s; '
-          f'{conversions} IOSurface conversions{retry_note}\n{output}')
+          f'{conversions} IOSurface conversions\n{output}')
     return 0
 
 

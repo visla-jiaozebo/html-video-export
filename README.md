@@ -30,23 +30,13 @@ The wrapper defaults to one worker and accepts up to eight. Each worker runs its
 
 This avoids screenshots, PNGs, and CPU pixel readback between Chromium and the host encoder. It is not a claim that Chromium makes no internal copies. The RGB-to-NV12 pass writes a separate surface. CEF runs with a disposable profile and a mock keychain; use local demo pages, not logged-in sessions.
 
-### External BeginFrame
-
-```sh
-./export-video.py demo.html out.mp4 --begin-frame external
-./check.sh 1080p external
-./check.sh 4k external
-```
-
-In `external` mode, the host awaits `renderFrame` and draws the stamp via `Runtime.evaluate`, then calls `SendExternalBeginFrame()`. Only a matching stamp advances the export. If no matching paint arrives, the host retries the same frame up to seven times, then fails instead of reusing the previous frame. The hook must not await a `requestAnimationFrame` callback: the host sends the BeginFrame only after the hook finishes. Use `--begin-frame auto` (the default) for hooks that need Chromium's normal frame scheduling.
-
-On an M1 Pro, the 60-second GSAP fixture (`complex-demo/index.html`, `--frames 1800 --workers 4`) took a median of 11.36 s with `auto` and 11.14 s with `external` over three end-to-end runs per mode. Both produced exact frame timestamps. The 2% difference did not justify switching the default.
-
 ## Measured on Apple M1 Pro
 
 150 frames rendered and muxed in 3.43 s after page load (43.7 export fps), or 3.95 s including process startup and shutdown. Import and conversion averaged 2.02 ms per paint, including the GPU wait. This is a single-scene measurement, not a comparison with Remotion or a speed guarantee for arbitrary HTML.
 
 The remaining performance target is the browser paint round trip. This demo runs one browser and one logical frame at a time. It does not automatically seek arbitrary CSS animations, `<video>` elements, or framework timelines; implement those in `renderFrame` if needed.
+
+The external BeginFrame experiment (`d4e0ee0`) reduced median request-to-paint latency from 14.52 to 11.64 ms on the M1 Pro. For the 60-second 1080p fixture with four workers, median end-to-end time only fell from 11.36 to 11.14 s (three runs per mode). The exporter keeps Chromium's normal scheduling: the small gain did not justify a second capture path that cannot support hooks waiting for `requestAnimationFrame`.
 
 ## Complex HyperFrames comparison
 
