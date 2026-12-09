@@ -1,0 +1,174 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Orbital Relay | HyperFrames demo</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body { margin: 0; overflow: hidden; background: #060e19; color: #edf8ff; }
+  #relay { position: relative; overflow: hidden; width: 1920px; height: 1080px;
+    background: radial-gradient(ellipse at 75% 44%, #123348, #091726 57%, #060e19 85%);
+    font-family: system-ui, sans-serif; }
+  #field, .scene, .grid, #flash { position: absolute; inset: 0; }
+  .grid { background: linear-gradient(#bddeff13 1px, transparent 1px), linear-gradient(90deg, #bddeff13 1px, transparent 1px);
+    background-size: 80px 80px; mask-image: radial-gradient(ellipse, #000, transparent 82%); }
+  .scene { padding: 195px 125px 140px; opacity: 0; }
+  #acquire { opacity: 1; }
+  header, footer { position: absolute; left: 125px; right: 125px; display: flex; align-items: center;
+    justify-content: space-between; font: 21px ui-monospace, monospace; letter-spacing: .15em; }
+  header { top: 68px; border-bottom: 1px solid #adc9e65c; padding-bottom: 26px; }
+  footer { bottom: 58px; border-top: 1px solid #adc9e65c; padding-top: 25px; }
+  .mint { color: #77f2df; }
+  .muted { color: #a4c1d6; }
+  .kicker { color: #77f2df; letter-spacing: .22em; font: 23px ui-monospace, monospace; }
+  h1, h2 { margin: 24px 0; line-height: .95; letter-spacing: -.075em; font-size: 132px; }
+  p { font-size: 30px; line-height: 1.4; color: #a4c1d6; margin: 28px 0; max-width: 625px; }
+  .tag { display: inline-block; margin: 10px 12px 8px 0; padding: 12px 16px; border: 1px solid #77f2df73;
+    border-radius: 6px; color: #a3f8ed; font: 20px ui-monospace, monospace; }
+  .panel { position: absolute; border: 1px solid #92c7e55e; border-radius: 18px; background: #0a1d30d9;
+    backdrop-filter: blur(12px); box-shadow: 0 22px 64px #0006; }
+  .radar { left: 1150px; top: 182px; width: 560px; height: 560px; border-radius: 50%;
+    background: repeating-radial-gradient(circle, transparent 0 67px, #77e9ff40 68px 69px);
+    border: 1px solid #8ee8ef83; box-shadow: 0 0 55px #2cbfdd29, inset 0 0 72px #2cbfdd27; }
+  .radar svg { width: 100%; height: 100%; }
+  #sweep { transform-origin: 280px 280px; }
+  #radar-note { left: 1270px; top: 773px; padding: 20px 26px; font: 20px ui-monospace, monospace; }
+  #telemetry h2 { font-size: 96px; }
+  #chart { left: 125px; top: 400px; width: 1095px; height: 464px; padding: 32px 36px; }
+  #chart svg { width: 100%; height: 325px; }
+  #trace { stroke-dasharray: 1100; stroke-dashoffset: 1100; }
+  .metric { left: 1260px; width: 535px; height: 136px; padding: 20px 28px; }
+  .metric:nth-last-child(3) { top: 400px; }
+  .metric:nth-last-child(2) { top: 564px; }
+  .metric:nth-last-child(1) { top: 728px; }
+  .meter { height: 5px; margin-top: 14px; border-radius: 5px; background: #285174; }
+  .meter i { display: block; width: var(--value); height: 100%; background: #77f2df;
+    border-radius: inherit; transform-origin: left; box-shadow: 0 0 16px #77f2df88; }
+  .label { font: 18px ui-monospace, monospace; letter-spacing: .12em; }
+  .value { display: block; padding-top: 5px; font: bold 46px system-ui, sans-serif; }
+  #handoff p { max-width: 610px; }
+  #ribbon { left: 975px; top: 220px; width: 785px; height: 535px; padding: 30px 36px; }
+  #ribbon svg { width: 100%; height: 390px; }
+  #packet { filter: drop-shadow(0 0 14px #77f2df); }
+  #flash { opacity: 0; transform: translateX(-45%); background: linear-gradient(110deg, transparent 28%, #77f2df22 46%, #77f2df65 50%, transparent 70%); }
+  #progress { width: 750px; height: 3px; background: #adc9e640; }
+  #progress i { display: block; height: 100%; background: #77f2df; transform: scaleX(0); transform-origin: left; }
+  #time { min-width: 120px; text-align: right; }
+</style>
+</head>
+<body>
+<main id="relay" data-composition-id="orbital-relay" data-width="1920" data-height="1080"
+      data-start="0" data-duration="12" data-fps="30">
+  <div class="grid"></div>
+  <canvas id="field" width="1920" height="1080" aria-hidden="true"></canvas>
+  <section class="scene" id="acquire">
+    <div class="kicker">01 / SIGNAL ACQUISITION</div>
+    <h1>Orbital<br>relay.</h1>
+    <p>From a faint signal to an active data link over the night side of Earth.</p>
+    <span class="tag">GROUND / 07</span><span class="tag">PASS / 0184</span>
+    <div class="panel radar">
+      <svg viewBox="0 0 560 560" aria-hidden="true">
+        <defs><linearGradient id="beam"><stop stop-color="#36ecd9" stop-opacity="0"/><stop offset="1" stop-color="#36ecd9" stop-opacity=".4"/></linearGradient></defs>
+        <path d="M0 280H560M280 0V560" stroke="#77e9ff" opacity=".22"/>
+        <path id="sweep" d="M280 280L80 86A280 280 0 0 1 525 142Z" fill="url(#beam)"/>
+        <path d="M63 434C126 424 228 354 318 221S470 58 506 100" fill="none" stroke="#77f2df" stroke-width="2" stroke-dasharray="7 12"/>
+        <circle id="target" cx="318" cy="221" r="9" fill="#eafffb"/>
+      </svg>
+    </div>
+    <div id="radar-note" class="panel mint">PASS WINDOW &nbsp; OPEN</div>
+  </section>
+  <section class="scene" id="telemetry">
+    <div class="kicker">02 / TELEMETRY</div>
+    <h2>Signal quality</h2>
+    <div id="chart" class="panel">
+      <span class="label muted">PACKETS RECEIVED / LIVE SAMPLE</span>
+      <svg viewBox="0 0 1020 325" aria-hidden="true">
+        <defs><linearGradient id="area" x2="0" y2="1" gradientUnits="objectBoundingBox"><stop stop-color="#53e6d5" stop-opacity=".28"/><stop offset="1" stop-color="#53e6d5" stop-opacity="0"/></linearGradient></defs>
+        <path d="M0 54H1020M0 124H1020M0 194H1020M0 264H1020" stroke="#adc9e6" opacity=".25"/>
+        <path d="M5 285L110 232L180 258L295 190L400 210L495 126L600 156L715 90L805 128L914 72L1015 40V325H5Z" fill="url(#area)"/>
+        <path id="trace" d="M5 285L110 232L180 258L295 190L400 210L495 126L600 156L715 90L805 128L914 72L1015 40" fill="none" stroke="#77f2df" stroke-width="4" stroke-linejoin="round"/>
+      </svg>
+    </div>
+    <div class="panel metric"><span class="label muted">THROUGHPUT</span><b class="value">38.4 Mbps</b><div class="meter"><i style="--value:82%"></i></div></div>
+    <div class="panel metric"><span class="label muted">ROUND TRIP</span><b class="value">186 ms</b><div class="meter"><i style="--value:64%"></i></div></div>
+    <div class="panel metric"><span class="label muted">LOCK CONFIDENCE</span><b class="value">99.6%</b><div class="meter"><i style="--value:96%"></i></div></div>
+  </section>
+  <section class="scene" id="handoff">
+    <div class="kicker">03 / HANDOFF</div>
+    <h2>Link<br>complete.</h2>
+    <p>The last packet reached the ground station before the relay crossed the horizon.</p>
+    <span class="tag">CHECKSUM / VERIFIED</span>
+    <div id="ribbon" class="panel">
+      <span class="label muted">RELAY PATH / TERMINAL 07</span>
+      <svg viewBox="0 0 720 390" aria-hidden="true">
+        <ellipse cx="360" cy="205" rx="300" ry="143" fill="#15334a" stroke="#428b9d"/>
+        <ellipse cx="360" cy="205" rx="202" ry="143" fill="none" stroke="#428b9d" opacity=".5"/>
+        <ellipse cx="360" cy="205" rx="102" ry="143" fill="none" stroke="#428b9d" opacity=".5"/>
+        <path d="M60 205H660M91 144H629M91 266H629" stroke="#428b9d" opacity=".5"/>
+        <path id="route" d="M100 238C208 38 492 35 620 223" fill="none" stroke="#77f2df" stroke-width="4" stroke-dasharray="7 11"/>
+        <circle cx="100" cy="238" r="10" fill="#77f2df"/><circle cx="620" cy="223" r="10" fill="#77f2df"/>
+        <circle id="packet" r="9" fill="#ecfffc"/>
+      </svg>
+    </div>
+  </section>
+  <div id="flash" aria-hidden="true"></div>
+  <header><span class="mint">ORBITAL OPERATIONS</span><span class="muted">FLIGHT 0184 / MISSION LOG</span></header>
+  <footer><span class="muted">LOW EARTH ORBIT</span><div id="progress"><i></i></div><span id="time" class="mint"></span></footer>
+</main>
+<script src="gsap.min.js"></script>
+<script>
+  const state = { time: 0, packet: 0 };
+  const context = document.querySelector('#field').getContext('2d');
+  const timecode = document.querySelector('#time');
+  const route = document.querySelector('#route');
+  const packet = document.querySelector('#packet');
+  const routeLength = route.getTotalLength();
+  const points = Array.from({length: 720}, (_, i) => [
+    (i * 127.129 + 120) % 1920, (i * 73.391 + 127) % 1080,
+    0.6 + (i % 7) * 0.23, 0.4 + (i % 9) * 0.2
+  ]);
+  const colors = ['#407491', '#7dc2da', '#c6f7f1'];
+  function paint(t) {
+    context.clearRect(0, 0, 1920, 1080);
+    for (let band = 0; band < 3; band++) {
+      context.fillStyle = colors[band];
+      context.globalAlpha = 0.26 + 0.07 * Math.sin(t * 2 + band);
+      context.beginPath();
+      for (let i = band; i < points.length; i += 3) {
+        const [a, b, r, speed] = points[i];
+        const x = (a + 1920 - t * speed * 30) % 1920;
+        const y = (b + t * speed * 12) % 1080;
+        context.moveTo(x + r, y);
+        context.arc(x, y, r, 0, Math.PI * 2);
+      }
+      context.fill();
+    }
+    const {x, y} = route.getPointAtLength(routeLength * state.packet);
+    packet.setAttribute('cx', x);
+    packet.setAttribute('cy', y);
+    timecode.textContent = `${t.toFixed(2).padStart(5, '0')} s`;
+  }
+  const tl = gsap.timeline({paused: true, onUpdate: () => paint(state.time)});
+  tl.to(state, {time: 12, duration: 12, ease: 'none'}, 0)
+    .to('#progress i', {scaleX: 1, duration: 12, ease: 'none'}, 0)
+    .to('#sweep', {rotation: 520, duration: 4.25, ease: 'none'}, 0)
+    .fromTo('#target', {opacity: .22}, {opacity: 1, repeat: 7, yoyo: true, duration: .5}, 0)
+    .from('#radar-note', {opacity: 0, y: 28, duration: .6}, 1.2)
+    .to('#acquire', {opacity: 0, x: -75, duration: .65}, 3.65)
+    .fromTo('#telemetry', {x: 78, opacity: 0}, {x: 0, opacity: 1, duration: .65}, 3.78)
+    .to('#trace', {strokeDashoffset: 0, duration: 2, ease: 'power1.out'}, 4.04)
+    .from('.metric', {x: 56, opacity: 0, duration: .48, stagger: .17}, 4.06)
+    .from('.meter i', {scaleX: 0, duration: 1.24, stagger: .17}, 4.18)
+    .to('#telemetry', {opacity: 0, x: -75, duration: .65}, 7.6)
+    .fromTo('#handoff', {x: 88, opacity: 0}, {x: 0, opacity: 1, duration: .72}, 7.78)
+    .from('#ribbon', {y: 46, opacity: 0, duration: .7}, 8.05)
+    .to(state, {packet: 1, duration: 3, ease: 'power1.inOut'}, 8.3)
+    .fromTo('#flash', {x: -850, opacity: .72}, {x: 800, opacity: 0, duration: .75, immediateRender: false}, 3.72)
+    .fromTo('#flash', {x: -850, opacity: .72}, {x: 800, opacity: 0, duration: .75, immediateRender: false}, 7.7);
+  window.__timelines = window.__timelines || {};
+  window.__timelines['orbital-relay'] = tl;
+  window.renderFrame = (seconds) => { tl.seek(seconds, false); };
+  paint(0);
+</script>
+</body>
+</html>

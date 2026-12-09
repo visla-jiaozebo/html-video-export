@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>HTML to video · macOS</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body { margin: 0; overflow: hidden; background: #07101f; color: #fff; }
+  #scene { position: relative; width: 100vw; height: calc(100vh - 2px); overflow: hidden;
+    background: radial-gradient(ellipse at 70% 45%, #273367, #07101f 70%);
+    font: 40px system-ui; }
+  header { position: absolute; top: 142px; left: 112px; z-index: 1; }
+  h1 { font-size: 112px; letter-spacing: -7px; margin: 30px 0 0; }
+  p { color: #b9c8eb; }
+  small { color: #79e7ff; letter-spacing: 0.2em; }
+  #orb { position: absolute; left: 1130px; top: 370px; width: 420px; aspect-ratio: 1;
+    border-radius: 38%; background: linear-gradient(135deg, #61f2f8, #8457fd 80%);
+    box-shadow: 0 30px 110px #5679fd80; }
+  #clock { position: absolute; bottom: 123px; left: 112px; font-variant-numeric: tabular-nums; }
+  #bar { position: absolute; left: 112px; bottom: 86px; width: 1696px; height: 8px;
+    background: #72e8ff; transform-origin: left; border-radius: 4px; }
+</style>
+<main id="scene">
+  <div id="orb"></div>
+  <header>
+    <small>APPLE SILICON / OFFSCREEN</small>
+    <h1>HTML to video</h1>
+    <p>Chromium · IOSurface · Metal · H.264</p>
+  </header>
+  <span id="clock"></span>
+  <div id="bar"></div>
+</main>
+<script>
+  const orb = document.querySelector('#orb');
+  const clock = document.querySelector('#clock');
+  const bar = document.querySelector('#bar');
+  window.renderFrame = (seconds, frame) => {
+    const phase = seconds * 2 * Math.PI / 5;
+    orb.style.transform = `translate(${120 * Math.sin(phase)}px, ${130 * Math.cos(phase)}px) rotate(${seconds * 72}deg)`;
+    clock.textContent = `FRAME ${String(frame).padStart(3, '0')} / ${seconds.toFixed(2)} s`;
+    bar.style.transform = `scaleX(${Math.min(1, (frame + 1) / 150)})`;
+  };
+</script>
+</html>
