@@ -24,7 +24,7 @@ The wrapper defaults to one worker and accepts up to eight. Each worker runs its
 ## Frame path
 
 1. CEF renders the page offscreen. The host calls `window.renderFrame(seconds, index)` if defined and awaits its result. Drive animation from `seconds`, not browser wall time. Static pages need no hook.
-2. The host draws a frame stamp in the bottom two CSS rows of the 1920×1082 viewport. A callback with the same IOSurface ID and seed as the last accepted frame skips conversion. All other frames must pass the Metal stamp check before encoding. If the skip stalls capture for 100 ms, the exporter requests a refresh and checks stamps without the seed filter for that frame. Stamp rows become four physical rows at 4K and are cropped from the output. Viewport-height layouts should account for the two CSS rows.
+2. The host draws a frame stamp in the bottom two CSS rows of the 1920×1082 viewport. Metal checks that stamp in `OnAcceleratedPaint` so a late paint cannot be encoded as the next frame. Stamp rows become four physical rows at 4K and are cropped from the output. Viewport-height layouts should account for the two CSS rows.
 3. The host opens CEF's borrowed `IOSurface` as a Metal texture. One Metal compute pass reads RGB and writes the Y and UV planes of an IOSurface-backed NV12 pixel buffer from the encoder pool. The GPU must finish reading before the callback returns because CEF can recycle the surface. Only a four-byte stamp result comes back to the CPU, not the image.
 4. `AVAssetWriter` requires a hardware VideoToolbox encoder and muxes the result into MP4, with presentation time `index / 30`. The next frame is requested once the current one has been handed to the writer.
 
@@ -51,8 +51,6 @@ HYPERFRAMES_NO_TELEMETRY=1 .deps/hyperframes/node_modules/.bin/hyperframes lint 
 The 12-second 4K preset compares one-, two-, and four-worker CEF against HyperFrames auto. The 60-second preset repeats the full animation five times and compares four-worker CEF against HyperFrames auto, reducing the share of time spent starting and stopping browsers. The benchmark runs each mode three times in rotated order. Wall-clock time includes CLI/browser startup and muxing, not dependency installation. Each output must have the selected resolution, H.264 at 30 fps, and the expected frame count (360 or 1,800). Start with a cached HyperFrames browser (`hyperframes browser ensure`) to exclude download time.
 
 Set `HTMLVIDEO_PROFILE=1` for optional CEF timings. The `profile` lines on stderr contain frame index, request-to-matching-paint time, page JS time, request-to-JS-ack time, JS-ack-to-matching-paint time, Metal conversion time, writer queue/backpressure time, and writer append time, all in milliseconds. `-1` means the JS acknowledgment was not observed in time for that measurement. The acknowledgment marks JS completion as observed by the host; it does not identify which Chromium compositor stage is waiting.
-
-Export summaries report `seed skips`, the number of callbacks rejected before Metal conversion, across all workers. Set `HTMLVIDEO_DISABLE_SEED_SKIP=1` for an A/B baseline. `HTMLVIDEO_REFRESH_ON_JS_ACK=1` requests an extra capture after each JS acknowledgment to exercise repeated surfaces; this is a diagnostic mode, not the normal export path.
 
 For compositor diagnostics, set `HTMLVIDEO_TRACE=/absolute/path/trace.json` and run an export that lasts at least four seconds. Chromium records the first four seconds of startup and frame work. Inspect `EvaluateScript`, `ProxyMain::BeginMainFrame`, and `CopyOutputRequest` in Perfetto.
 

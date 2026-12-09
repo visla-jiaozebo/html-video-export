@@ -63,11 +63,10 @@ def render_parallel(page, output, frames, count, ffmpeg, resolution):
                         pass
                     process.wait()
 
-        stats = [tuple(map(int, line.split(',')[1:])) for _, log in workers
+        stats = [int(line.split(',')[1]) for _, log in workers
                  for line in log.read_text(errors='replace').splitlines() if line.startswith('capture_stats,')]
         if len(stats) != count:
             raise RuntimeError('Missing worker capture stats; rebuild with ./build.sh')
-        conversions, skips = map(sum, zip(*stats))
         (temp / 'parts.txt').write_text(''.join(f"file '{name}'\n" for name in names))
         subprocess.run(
             [ffmpeg, '-nostdin', '-v', 'error', '-f', 'concat', '-i', 'parts.txt',
@@ -75,7 +74,7 @@ def render_parallel(page, output, frames, count, ffmpeg, resolution):
             cwd=temp, check=True,
         )
         os.link(temp / 'joined.mp4', output)
-        return conversions, skips
+        return sum(stats)
 
 
 def main():
@@ -106,13 +105,13 @@ def main():
         parser.error('ffmpeg is required for multi-worker export')
     start = time.monotonic()
     try:
-        conversions, skips = render_parallel(page, output, args.frames, args.workers, ffmpeg, args.resolution)
+        conversions = render_parallel(page, output, args.frames, args.workers, ffmpeg, args.resolution)
     except KeyboardInterrupt:
         return 130
     except (OSError, RuntimeError, subprocess.CalledProcessError) as exc:
         parser.exit(1, f'{exc}\n')
     print(f'{args.frames} frames, {args.workers} workers, {time.monotonic() - start:.2f} s; '
-          f'{conversions} IOSurface conversions; {skips} seed skips\n{output}')
+          f'{conversions} IOSurface conversions\n{output}')
     return 0
 
 
