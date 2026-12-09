@@ -1,0 +1,6 @@
+build/
+vendor/
+*.mp4
+*.png
+*.rgb
+*.log
