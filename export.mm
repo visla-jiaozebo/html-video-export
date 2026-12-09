@@ -4,6 +4,7 @@
 #import <Metal/Metal.h>
 #import <VideoToolbox/VideoToolbox.h>
 
+#include <algorithm>
 #include <charconv>
 #include <chrono>
 #include <cstdio>
@@ -16,6 +17,8 @@
 #include "include/cef_app.h"
 #include "include/cef_application_mac.h"
 #include "include/cef_client.h"
+#include "include/cef_devtools_message_observer.h"
+#include "include/cef_parser.h"
 #include "include/cef_task.h"
 #include "include/wrapper/cef_closure_task.h"
 #include "include/wrapper/cef_library_loader.h"
@@ -41,11 +44,12 @@ class Export : public CefApp,
                public CefLifeSpanHandler,
                public CefLoadHandler,
                public CefDisplayHandler,
-               public CefRenderHandler {
+               public CefRenderHandler,
+               public CefDevToolsMessageObserver {
  public:
-  Export(NSURL* page, NSURL* output, int frames, int first_frame, int scale)
+  Export(NSURL* page, NSURL* output, int frames, int first_frame, int scale, bool external)
       : page_(page), output_(output), frames_(frames), first_frame_(first_frame),
-        scale_(scale), width_(view_width * scale), height_(view_height * scale), frame_(first_frame) {}
+        scale_(scale), width_(view_width * scale), height_(view_height * scale), external_(external), frame_(first_frame) {}
 
   ~Export() override {
     if (pending_) CFRelease(pending_);
@@ -102,7 +106,7 @@ class Export : public CefApp,
   CefRefPtr<CefBrowserProcessHandler> GetBrowserProcessHandler() override { return this; }
   CefRefPtr<CefLifeSpanHandler> GetLifeSpanHandler() override { return this; }
   CefRefPtr<CefLoadHandler> GetLoadHandler() override { return this; }
-  CefRefPtr<CefDisplayHandler> GetDisplayHandler() override { return profile_ ? this : nullptr; }
+  CefRefPtr<CefDisplayHandler> GetDisplayHandler() override { return profile_ && !external_ ? this : nullptr; }
   CefRefPtr<CefRenderHandler> GetRenderHandler() override { return this; }
 
   bool OnConsoleMessage(CefRefPtr<CefBrowser>, cef_log_severity_t, const CefString& message,
@@ -116,6 +120,26 @@ class Export : public CefApp,
       js_ms_ = elapsed;
     }
     return true;
+  }
+
+  void OnDevToolsMethodResult(CefRefPtr<CefBrowser>, int id, bool success,
+                               const void* result, size_t size) override {
+    if (closing_ || !seek_id_ || id != seek_id_) return;
+    seek_id_ = 0;
+    js_ack_ = Clock::now();
+    auto reply = result ? CefParseJSON(result, size, JSON_PARSER_RFC) : nullptr;
+    auto dict = reply ? reply->GetDictionary() : nullptr;
+    if (!success || !dict || dict->HasKey("exceptionDetails")) {
+      std::fprintf(stderr, "Runtime.evaluate frame %d: %.*s\n", frame_, static_cast<int>(std::min(size, size_t{1024})),
+                   result ? static_cast<const char*>(result) : "");
+      return Fail("page rejected renderFrame");
+    }
+    if (profile_) {
+      if (auto value = dict->GetDictionary("result")) {
+        js_ms_ = value->GetType("value") == VTYPE_INT ? value->GetInt("value") : value->GetDouble("value");
+      }
+    }
+    BeginFrame();
   }
 
   void OnBeforeCommandLineProcessing(const CefString& process, CefRefPtr<CefCommandLine> command) override {
@@ -134,6 +158,7 @@ class Export : public CefApp,
     CefWindowInfo window;
     window.SetAsWindowless(nullptr);
     window.shared_texture_enabled = true;
+    window.external_begin_frame_enabled = external_;
     CefBrowserSettings settings;
     settings.windowless_frame_rate = 1000;  // Viz capture ceiling, not the MP4 frame rate.
     settings.background_color = CefColorSetARGB(255, 0, 0, 0);
@@ -143,12 +168,19 @@ class Export : public CefApp,
 
   void OnAfterCreated(CefRefPtr<CefBrowser> browser) override {
     browser_ = browser;
+    if (external_) {
+      auto host = browser->GetHost();
+      devtools_ = host->AddDevToolsMessageObserver(this);
+      if (!devtools_) return Fail("cannot attach DevTools message observer");
+      host->SendExternalBeginFrame();
+    }
     deadline_ = Clock::now() + std::chrono::seconds(20);
     timer_ = [NSTimer scheduledTimerWithTimeInterval:0.005 repeats:YES block:^(NSTimer*) { Tick(); }];
   }
 
   void OnBeforeClose(CefRefPtr<CefBrowser>) override {
     [timer_ invalidate];
+    devtools_ = nullptr;
     browser_ = nullptr;
     CefPostTask(TID_UI, base::BindOnce(&CefQuitMessageLoop));
   }
@@ -178,7 +210,7 @@ class Export : public CefApp,
 
   void OnAcceleratedPaint(CefRefPtr<CefBrowser>, PaintElementType type, const RectList&,
                           const CefAcceleratedPaintInfo& info) override {
-    if (type != PET_VIEW || !loaded_ || pending_ || finishing_ || closing_) return;
+    if (type != PET_VIEW || !loaded_ || pending_ || finishing_ || closing_ || (external_ && !begin_attempts_)) return;
     auto surface = static_cast<IOSurfaceRef>(info.shared_texture_io_surface);
     if (!surface || IOSurfaceGetWidth(surface) != width_ || IOSurfaceGetHeight(surface) != height_ + stamp_height * scale_)
       return;
@@ -204,7 +236,8 @@ class Export : public CefApp,
       return;
     }
     CFRelease(buffer);
-    if (match < 0) Fail("Metal IOSurface conversion failed");
+    if (match < 0) return Fail("Metal IOSurface conversion failed");
+    if (external_) begin_retry_at_ = std::min(begin_retry_at_, Clock::now() + std::chrono::milliseconds(5));
   }
 
   int result = 1;
@@ -250,8 +283,20 @@ class Export : public CefApp,
     return match;
   }
 
+  void BeginFrame() {
+    constexpr int max_attempts = 8;
+    if (begin_attempts_ >= max_attempts) {
+      std::fprintf(stderr, "no matching paint for frame %d after %d BeginFrame requests\n", frame_, max_attempts);
+      return Fail("external BeginFrame retry limit reached");
+    }
+    if (begin_attempts_++) ++begin_retries_;
+    begin_retry_at_ = Clock::now() + std::chrono::milliseconds(100);
+    browser_->GetHost()->SendExternalBeginFrame();
+  }
+
   void RequestFrame() {
     // Stamp the two CSS rows cropped from the MP4 to reject stale compositor output.
+    begin_attempts_ = 0;
     deadline_ = Clock::now() + std::chrono::seconds(20);
     std::string js = "(async (n) => {";
     if (profile_) {
@@ -272,9 +317,23 @@ class Export : public CefApp,
       "const ctx = stripe.getContext('2d');"
       "for (let i = 0; i < 16; i++) { ctx.fillStyle = ((n + 1) >> i) & 1 ? '#fff' : '#000';"
         "ctx.fillRect(i * 4, 0, 4, 2); }";
-    if (profile_) js += "console.info('__export_profile ' + n + ' ' + (performance.now() - started));";
+    if (profile_) {
+      js += external_ ? "return performance.now() - started;" :
+          "console.info('__export_profile ' + n + ' ' + (performance.now() - started));";
+    }
     js += "})(" + std::to_string(frame_) + ");";
-    browser_->GetMainFrame()->ExecuteJavaScript(js, page_.absoluteString.UTF8String, 0);
+    if (!external_) {
+      browser_->GetMainFrame()->ExecuteJavaScript(js, page_.absoluteString.UTF8String, 0);
+      return;
+    }
+    auto params = CefDictionaryValue::Create();
+    params->SetString("expression", js);
+    params->SetBool("awaitPromise", true);
+    params->SetBool("returnByValue", true);
+    const int id = frame_ + 1;
+    seek_id_ = id;
+    if (browser_->GetHost()->ExecuteDevToolsMethod(id, "Runtime.evaluate", params) != id)
+      Fail("cannot send Runtime.evaluate");
   }
 
   void Tick() {
@@ -284,7 +343,12 @@ class Export : public CefApp,
       return Fail("no matching compositor frame, encoder backpressure, or writer timeout");
     }
     if (writer_.status == AVAssetWriterStatusFailed) return Fail("writer failed", writer_.error);
-    if (finishing_ || !pending_ || !input_.readyForMoreMediaData) return;
+    if (finishing_) return;
+    if (!pending_) {
+      if (external_ && begin_attempts_ && Clock::now() >= begin_retry_at_) BeginFrame();
+      return;
+    }
+    if (!input_.readyForMoreMediaData) return;
     auto appending = Clock::now();
     bool appended = [adaptor_ appendPixelBuffer:pending_ withPresentationTime:CMTimeMake(frame_ - first_frame_, fps)];
     if (profile_) {
@@ -320,7 +384,8 @@ class Export : public CefApp,
     double seconds = std::chrono::duration<double>(Clock::now() - start_).count();
     std::printf("%d frames, %.2f s, %.1f fps; %d IOSurface conversions (%.2f ms mean incl. GPU wait)\n",
                 frames_, seconds, frames_ / seconds, paints_, 1000 * gpu_seconds_ / paints_);
-    if (std::getenv("HTMLVIDEO_WORKER_STATS")) std::printf("capture_stats,%d\n", paints_);
+    if (external_) std::printf("%d external BeginFrame retries\n", begin_retries_);
+    if (std::getenv("HTMLVIDEO_WORKER_STATS")) std::printf("capture_stats,%d,%d\n", paints_, begin_retries_);
     std::printf("%s\n", output_.path.fileSystemRepresentation);
     std::fflush(stdout);
     result = 0;
@@ -346,14 +411,16 @@ class Export : public CefApp,
 
   NSURL *page_, *output_, *temporary_;
   const int frames_, first_frame_, scale_, width_, height_;
-  int frame_, paints_ = 0;
+  const bool external_;
+  int frame_, paints_ = 0, seek_id_ = 0, begin_attempts_ = 0, begin_retries_ = 0;
   bool loaded_ = false, finishing_ = false, closing_ = false;
   double gpu_seconds_ = 0;
   const char* trace_ = std::getenv("HTMLVIDEO_TRACE");
   const bool profile_ = trace_ || std::getenv("HTMLVIDEO_PROFILE");
   double js_ms_ = -1;
-  Clock::time_point start_, deadline_, requested_, js_ack_, paint_, converted_;
+  Clock::time_point start_, deadline_, requested_, js_ack_, paint_, converted_, begin_retry_at_;
   CefRefPtr<CefBrowser> browser_;
+  CefRefPtr<CefRegistration> devtools_;
   NSTimer* timer_;
   AVAssetWriter* writer_;
   AVAssetWriterInput* input_;
@@ -377,9 +444,10 @@ int main(int argc, char** argv) {
   int frames = argc >= 4 ? parse(argv[3]) : 150;
   int first_frame = argc >= 5 ? parse(argv[4]) : 0;
   std::string_view resolution = argc >= 6 ? argv[5] : "1080p";
-  if (argc < 3 || argc > 6 || frames < 1 || frames > 60000 || first_frame < 0 || first_frame > 60000 - frames ||
-      (resolution != "1080p" && resolution != "4k")) {
-    std::fprintf(stderr, "Usage: HTMLVideo input.html output.mp4 [frames [first-frame [1080p|4k]]]\n");
+  std::string_view begin_frame = argc >= 7 ? argv[6] : "auto";
+  if (argc < 3 || argc > 7 || frames < 1 || frames > 60000 || first_frame < 0 || first_frame > 60000 - frames ||
+      (resolution != "1080p" && resolution != "4k") || (begin_frame != "auto" && begin_frame != "external")) {
+    std::fprintf(stderr, "Usage: HTMLVideo input.html output.mp4 [frames [first-frame [1080p|4k [auto|external]]]]\n");
     return 2;
   }
   CefScopedLibraryLoader loader;
@@ -395,7 +463,8 @@ int main(int argc, char** argv) {
       return 2;
     }
     [ExportApplication sharedApplication];
-    CefRefPtr<Export> app(new Export(page, output, frames, first_frame, resolution == "4k" ? 2 : 1));
+    CefRefPtr<Export> app(new Export(page, output, frames, first_frame, resolution == "4k" ? 2 : 1,
+                                     begin_frame == "external"));
     if (!app->Prepare()) return 1;
     CefSettings settings;
     settings.windowless_rendering_enabled = true;
