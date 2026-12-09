@@ -32,6 +32,7 @@ def render_parallel(page, output, frames, count, ffmpeg, resolution):
         temp = Path(directory)
         workers = []
         names = []
+        worker_env = dict(os.environ, HTMLVIDEO_WORKER_STATS='1')
         try:
             for i in range(count):
                 first, end = i * frames // count, (i + 1) * frames // count
@@ -41,7 +42,7 @@ def render_parallel(page, output, frames, count, ffmpeg, resolution):
                 with log.open('w') as stream:
                     process = subprocess.Popen(
                         [NATIVE, page, temp / names[-1], str(end - first), str(first), resolution],
-                        stdout=stream, stderr=subprocess.STDOUT, start_new_session=True,
+                        stdout=stream, stderr=subprocess.STDOUT, start_new_session=True, env=worker_env,
                     )
                 workers.append((process, log))
             wait_for_workers(workers)
@@ -62,6 +63,11 @@ def render_parallel(page, output, frames, count, ffmpeg, resolution):
                         pass
                     process.wait()
 
+        stats = [tuple(map(int, line.split(',')[1:])) for _, log in workers
+                 for line in log.read_text(errors='replace').splitlines() if line.startswith('capture_stats,')]
+        if len(stats) != count:
+            raise RuntimeError('Missing worker capture stats; rebuild with ./build.sh')
+        conversions, skips = map(sum, zip(*stats))
         (temp / 'parts.txt').write_text(''.join(f"file '{name}'\n" for name in names))
         subprocess.run(
             [ffmpeg, '-nostdin', '-v', 'error', '-f', 'concat', '-i', 'parts.txt',
@@ -69,6 +75,7 @@ def render_parallel(page, output, frames, count, ffmpeg, resolution):
             cwd=temp, check=True,
         )
         os.link(temp / 'joined.mp4', output)
+        return conversions, skips
 
 
 def main():
@@ -99,12 +106,13 @@ def main():
         parser.error('ffmpeg is required for multi-worker export')
     start = time.monotonic()
     try:
-        render_parallel(page, output, args.frames, args.workers, ffmpeg, args.resolution)
+        conversions, skips = render_parallel(page, output, args.frames, args.workers, ffmpeg, args.resolution)
     except KeyboardInterrupt:
         return 130
     except (OSError, RuntimeError, subprocess.CalledProcessError) as exc:
         parser.exit(1, f'{exc}\n')
-    print(f'{args.frames} frames, {args.workers} workers, {time.monotonic() - start:.2f} s\n{output}')
+    print(f'{args.frames} frames, {args.workers} workers, {time.monotonic() - start:.2f} s; '
+          f'{conversions} IOSurface conversions; {skips} seed skips\n{output}')
     return 0
 
 

@@ -165,9 +165,18 @@
     .to(state, {packet: 1, duration: 3, ease: 'power1.inOut'}, 8.3)
     .fromTo('#flash', {x: -850, opacity: .72}, {x: 800, opacity: 0, duration: .75, immediateRender: false}, 3.72)
     .fromTo('#flash', {x: -850, opacity: .72}, {x: 800, opacity: 0, duration: .75, immediateRender: false}, 7.7);
+  const duration = Number(document.querySelector('#relay').dataset.duration);
+  const playback = duration > 12 ? gsap.timeline({paused: true}) : tl;
+  if (playback !== tl) {
+    const playhead = {seconds: 0};
+    // HyperFrames seeks timeline time, so expose a full-length, non-repeating driver.
+    playback.to(playhead, {seconds: duration, duration, ease: 'none', onUpdate() {
+      tl.seek(playhead.seconds % 12, false);
+    }});
+  }
   window.__timelines = window.__timelines || {};
-  window.__timelines['orbital-relay'] = tl;
-  window.renderFrame = (seconds) => { tl.seek(seconds, false); };
+  window.__timelines['orbital-relay'] = playback;
+  window.renderFrame = (seconds) => { playback.seek(seconds, false); };
   paint(0);
 </script>
 </body>

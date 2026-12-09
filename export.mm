@@ -105,7 +105,7 @@ class Export : public CefApp,
   CefRefPtr<CefDisplayHandler> GetDisplayHandler() override { return profile_ ? this : nullptr; }
   CefRefPtr<CefRenderHandler> GetRenderHandler() override { return this; }
 
-  bool OnConsoleMessage(CefRefPtr<CefBrowser>, cef_log_severity_t, const CefString& message,
+  bool OnConsoleMessage(CefRefPtr<CefBrowser> browser, cef_log_severity_t, const CefString& message,
                         const CefString&, int) override {
     int frame;
     double elapsed;
@@ -114,6 +114,7 @@ class Export : public CefApp,
     if (frame == frame_) {
       js_ack_ = Clock::now();
       js_ms_ = elapsed;
+      if (refresh_on_ack_ && !closing_ && !pending_) browser->GetHost()->Invalidate(PET_VIEW);
     }
     return true;
   }
@@ -182,6 +183,13 @@ class Export : public CefApp,
     auto surface = static_cast<IOSurfaceRef>(info.shared_texture_io_surface);
     if (!surface || IOSurfaceGetWidth(surface) != width_ || IOSurfaceGetHeight(surface) != height_ + stamp_height * scale_)
       return;
+    const auto id = IOSurfaceGetID(surface);
+    const auto seed = IOSurfaceGetSeed(surface);
+    if (seed_skip_ && !rechecking_seed_ && id != 0 && id == last_surface_id_ && seed == last_seed_) {
+      ++seed_skips_;
+      if (seed_retry_at_ == Clock::time_point{}) seed_retry_at_ = Clock::now() + std::chrono::milliseconds(100);
+      return;
+    }
     MTLPixelFormat format;
     if (info.format == CEF_COLOR_TYPE_BGRA_8888) format = MTLPixelFormatBGRA8Unorm;
     else if (info.format == CEF_COLOR_TYPE_RGBA_8888) format = MTLPixelFormatRGBA8Unorm;
@@ -195,6 +203,9 @@ class Export : public CefApp,
     gpu_seconds_ += std::chrono::duration<double>(Clock::now() - begin).count();
     ++paints_;
     if (match == 1) {
+      last_surface_id_ = id;
+      last_seed_ = seed;
+      seed_retry_at_ = {};
       if (profile_) {
         paint_ = begin;
         converted_ = Clock::now();
@@ -252,6 +263,8 @@ class Export : public CefApp,
 
   void RequestFrame() {
     // Stamp the two CSS rows cropped from the MP4 to reject stale compositor output.
+    rechecking_seed_ = false;
+    seed_retry_at_ = {};
     deadline_ = Clock::now() + std::chrono::seconds(20);
     std::string js = "(async (n) => {";
     if (profile_) {
@@ -284,6 +297,12 @@ class Export : public CefApp,
       return Fail("no matching compositor frame, encoder backpressure, or writer timeout");
     }
     if (writer_.status == AVAssetWriterStatusFailed) return Fail("writer failed", writer_.error);
+    if (!pending_ && seed_retry_at_ != Clock::time_point{} && Clock::now() >= seed_retry_at_) {
+      // A producer may not update the seed; retry with the stamp as the only gate.
+      seed_retry_at_ = {};
+      rechecking_seed_ = true;
+      browser_->GetHost()->Invalidate(PET_VIEW);
+    }
     if (finishing_ || !pending_ || !input_.readyForMoreMediaData) return;
     auto appending = Clock::now();
     bool appended = [adaptor_ appendPixelBuffer:pending_ withPresentationTime:CMTimeMake(frame_ - first_frame_, fps)];
@@ -318,8 +337,9 @@ class Export : public CefApp,
       return Fail("cannot publish MP4", error);
     temporary_ = nil;
     double seconds = std::chrono::duration<double>(Clock::now() - start_).count();
-    std::printf("%d frames, %.2f s, %.1f fps; %d IOSurface conversions (%.2f ms mean incl. GPU wait)\n",
-                frames_, seconds, frames_ / seconds, paints_, 1000 * gpu_seconds_ / paints_);
+    std::printf("%d frames, %.2f s, %.1f fps; %d IOSurface conversions (%.2f ms mean incl. GPU wait); %d seed skips\n",
+                frames_, seconds, frames_ / seconds, paints_, 1000 * gpu_seconds_ / paints_, seed_skips_);
+    if (std::getenv("HTMLVIDEO_WORKER_STATS")) std::printf("capture_stats,%d,%d\n", paints_, seed_skips_);
     std::printf("%s\n", output_.path.fileSystemRepresentation);
     std::fflush(stdout);
     result = 0;
@@ -345,11 +365,16 @@ class Export : public CefApp,
 
   NSURL *page_, *output_, *temporary_;
   const int frames_, first_frame_, scale_, width_, height_;
-  int frame_, paints_ = 0;
-  bool loaded_ = false, finishing_ = false, closing_ = false;
+  int frame_, paints_ = 0, seed_skips_ = 0;
+  bool loaded_ = false, finishing_ = false, closing_ = false, rechecking_seed_ = false;
+  IOSurfaceID last_surface_id_ = 0;
+  uint32_t last_seed_ = 0;
+  Clock::time_point seed_retry_at_{};
   double gpu_seconds_ = 0;
   const char* trace_ = std::getenv("HTMLVIDEO_TRACE");
-  const bool profile_ = trace_ || std::getenv("HTMLVIDEO_PROFILE");
+  const bool seed_skip_ = !std::getenv("HTMLVIDEO_DISABLE_SEED_SKIP");
+  const bool refresh_on_ack_ = std::getenv("HTMLVIDEO_REFRESH_ON_JS_ACK") != nullptr;
+  const bool profile_ = trace_ || refresh_on_ack_ || std::getenv("HTMLVIDEO_PROFILE");
   double js_ms_ = -1;
   Clock::time_point start_, deadline_, requested_, js_ack_, paint_, converted_;
   CefRefPtr<CefBrowser> browser_;
