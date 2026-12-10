@@ -30,15 +30,11 @@ The wrapper defaults to one worker and accepts up to eight. Each worker runs its
 
 This avoids screenshots, PNGs, and CPU pixel readback between Chromium and the host encoder. It is not a claim that Chromium makes no internal copies. The RGB-to-NV12 pass writes a separate surface. CEF runs with a disposable profile and a mock keychain; use local demo pages, not logged-in sessions.
 
-## Measured on Apple M1 Pro
+The exporter does not automatically seek arbitrary CSS animations, `<video>` elements, or framework timelines. Implement that in `renderFrame` if needed.
 
-150 frames rendered and muxed in 3.43 s after page load (43.7 export fps), or 3.95 s including process startup and shutdown. Import and conversion averaged 2.02 ms per paint, including the GPU wait. This is a single-scene measurement, not a comparison with Remotion or a speed guarantee for arbitrary HTML.
+## Benchmarks
 
-The remaining performance target is the browser paint round trip. This demo runs one browser and one logical frame at a time. It does not automatically seek arbitrary CSS animations, `<video>` elements, or framework timelines; implement those in `renderFrame` if needed.
-
-The external BeginFrame experiment (`d4e0ee0`) reduced median request-to-paint latency from 14.52 to 11.64 ms on the M1 Pro. For the 60-second 1080p fixture with four workers, median end-to-end time only fell from 11.36 to 11.14 s (three runs per mode). The exporter keeps Chromium's normal scheduling: the small gain did not justify a second capture path that cannot support hooks waiting for `requestAnimationFrame`.
-
-## Complex HyperFrames comparison
+On the M1 Pro, the 60-second 1080p fixture exported in **11.05 s** with four CEF workers versus **32.55 s** with HyperFrames auto (**2.95×**). These are end-to-end medians for this scene, not an equal-bitrate quality comparison. See [benchmark results and performance decisions](docs/benchmarks.md) for single-worker and 4K results, the writer A/B/C test, the x264/OpenH264 experiments, and why the exporter keeps one capture path.
 
 `complex-demo/index.html` is a 12-second HyperFrames composition with three GSAP scenes, SVG motion, translucent panels, and 720 Canvas particles. Both exporters seek the same timeline. It has no source video or audio. The project includes the GSAP 3.14.2 file locally so rendering does not fetch animation code from a CDN.
 
